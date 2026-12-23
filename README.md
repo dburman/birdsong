@@ -14,7 +14,9 @@ It is one Rust binary; besides the model files it needs only `ffmpeg`.
   recognised and kept apart from the animals as sound events, so they explain a quiet morning
   instead of crowding the bird charts, and double as a record of noise.
 - **Learns from your listening.** Mark detections ✓ or ✗ in the dashboard and Birdsong reports
-  each species' precision on your station, with a suggested threshold for it. Repeat confirmation
+  each species' precision on your station, with a suggested threshold for it. A "Check these"
+  list puts the likeliest mistakes first: one recording of each rare or newly recorded species
+  until you confirm it. Repeat confirmation
   stops one-off false positives, and dynamic thresholds pick up the quieter calls of a bird that
   is clearly nearby.
 - **Keeps conversations private.** When the classifier hears someone speaking, that window and the
@@ -42,7 +44,7 @@ USB microphone. Download the `aarch64` archive from the
 [releases page](https://github.com/dburman/birdsong/releases), then on the Pi:
 
 ```bash
-tar xzf birdsong-v0.2.0-aarch64-unknown-linux-gnu.tar.gz && cd birdsong-v0.2.0-aarch64-unknown-linux-gnu
+tar xzf birdsong-v0.2.1-aarch64-unknown-linux-gnu.tar.gz && cd birdsong-v0.2.1-aarch64-unknown-linux-gnu
 ```
 
 ```bash

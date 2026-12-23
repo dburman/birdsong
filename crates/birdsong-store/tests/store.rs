@@ -414,6 +414,102 @@ async fn species_summary_aggregates() {
     );
 }
 
+/// The summary against a direct computation, on data with tied confidences, renamed species, clips
+/// on some detections and both kinds.
+#[tokio::test]
+async fn species_summary_matches_a_direct_computation() {
+    let (_dir, store) = open().await;
+    let t0 = utc(2026, 6, 1, 0, 0);
+    // A small linear congruential generator: deterministic, no dependency.
+    let mut seed: u64 = 0x5eed;
+    let mut next = |n: u64| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    let mut rows = Vec::new();
+    for i in 0..600 {
+        let s = next(7);
+        let mut d = det(
+            &format!("S{s} x"),
+            &format!("Name {s} v{}", next(2)),
+            [0.5, 0.6, 0.7, 0.8, 0.9][next(5) as usize],
+            t0 + TimeDelta::minutes(i),
+        );
+        if s == 6 {
+            d.kind = DetectionKind::SoundEvent;
+        }
+        let id = store.insert(&d).await.unwrap();
+        let clipped = next(3) == 0;
+        if clipped {
+            store
+                .set_clip(&[id], Some(&clip(&format!("c{id}.flac"), 1)))
+                .await
+                .unwrap();
+        }
+        rows.push((id, d, clipped));
+    }
+
+    for (since, kind) in [
+        (None, None),
+        (None, Some(DetectionKind::Animal)),
+        (Some(t0 + TimeDelta::minutes(400)), None),
+        (
+            Some(t0 + TimeDelta::minutes(590)),
+            Some(DetectionKind::SoundEvent),
+        ),
+    ] {
+        let got = store.species_summary(since, kind).await.unwrap();
+        let rows: Vec<_> = rows
+            .iter()
+            .filter(|(_, d, _)| since.is_none_or(|t| d.detected_at >= t))
+            .filter(|(_, d, _)| kind.is_none_or(|k| d.kind == k))
+            .collect();
+        let mut names: Vec<&str> = rows
+            .iter()
+            .map(|(_, d, _)| d.scientific_name.as_str())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(got.len(), names.len(), "{since:?} {kind:?}");
+        for s in &got {
+            let of: Vec<_> = rows
+                .iter()
+                .filter(|(_, d, _)| d.scientific_name == s.scientific_name)
+                .collect();
+            // Confidences are positive, so their bit patterns sort like the values.
+            let best = of
+                .iter()
+                .max_by_key(|r| (r.1.confidence.to_bits(), r.0))
+                .unwrap();
+            let best_clip = of
+                .iter()
+                .filter(|r| r.2)
+                .max_by_key(|r| (r.1.confidence.to_bits(), r.0))
+                .map(|r| r.0);
+            assert_eq!(s.count, of.len() as u64);
+            assert_eq!(s.best_detection_id, best.0);
+            assert_eq!(s.common_name, best.1.common_name);
+            assert_eq!(s.best_clip_detection_id, best_clip);
+            assert_eq!(
+                s.first_seen,
+                of.iter().map(|r| r.1.detected_at).min().unwrap()
+            );
+            assert_eq!(
+                s.last_seen,
+                of.iter().map(|r| r.1.detected_at).max().unwrap()
+            );
+            assert_eq!(s.max_confidence, best.1.confidence);
+        }
+        let counts: Vec<u64> = got.iter().map(|s| s.count).collect();
+        assert!(
+            counts.windows(2).all(|w| w[0] >= w[1]),
+            "most detections first"
+        );
+    }
+}
+
 #[tokio::test]
 async fn sound_events_are_stored_and_filtered_by_kind() {
     let (_dir, store) = open().await;
@@ -692,4 +788,117 @@ async fn retention_plan_and_clear() {
     assert!(store.get(old_best).await.unwrap().is_none());
     let next = store.insert(&det("D d", "Delta", 0.9, now)).await.unwrap();
     assert!(next > recent2, "ids are never reused after deletes");
+}
+
+/// The review queue: one recording per rare or new species that nobody has confirmed, the most
+/// recently heard species first; reviews move the queue along.
+#[tokio::test]
+async fn review_queue_picks_rare_and_new_unconfirmed_species() {
+    use birdsong_store::{CheckReason, Review};
+    let (_dir, store) = open().await;
+    let t0 = utc(2026, 6, 1, 12, 0);
+    let new_since = t0 - TimeDelta::days(7);
+    let mut n = 0;
+    // Insert one detection, with a recording when `with_clip`; returns its id.
+    let mut add = async |d: Detection, with_clip: bool| {
+        let id = store.insert(&d).await.unwrap();
+        if with_clip {
+            n += 1;
+            store
+                .set_clip(&[id], Some(&clip(&format!("c{n}.wav"), 10)))
+                .await
+                .unwrap();
+        }
+        id
+    };
+    let at = |days: i64, minutes: i64| t0 - TimeDelta::days(days) + TimeDelta::minutes(minutes);
+
+    // Rare: the most confident detection that has a recording.
+    add(det("R r", "Rare", 0.5, at(20, 0)), true).await;
+    add(det("R r", "Rare", 0.8, at(20, 1)), false).await;
+    let rare_pick = add(det("R r", "Rare", 0.7, at(3, 0)), true).await;
+    // Common and long known: not queued.
+    for i in 0..12 {
+        add(det("O o", "Old", 0.9, at(30, i)), true).await;
+    }
+    // Common but new: queued, as new.
+    let mut new_ids = Vec::new();
+    for i in 0..12 {
+        let conf = if i == 5 { 0.95 } else { 0.6 };
+        new_ids.push(add(det("N n", "New", conf, at(2, i)), true).await);
+    }
+    // Rare but confirmed by a review: not queued.
+    let confirmed = add(det("C c", "Confirmed", 0.9, at(1, 0)), true).await;
+    add(det("C c", "Confirmed", 0.5, at(1, 1)), true).await;
+    store
+        .set_review(confirmed, Some(Review::Correct))
+        .await
+        .unwrap();
+    // Rare, best recording already marked wrong: the next one is picked.
+    let wrong = add(det("W w", "Wrong once", 0.9, at(10, 0)), true).await;
+    let wrong_next = add(det("W w", "Wrong once", 0.6, at(10, 1)), true).await;
+    store.set_review(wrong, Some(Review::Wrong)).await.unwrap();
+    // Rare without any recording, and rare with every recording marked wrong: nothing to play.
+    add(det("X x", "No recording", 0.9, at(0, 0)), false).await;
+    let all_wrong = add(det("A a", "All wrong", 0.9, at(0, 1)), true).await;
+    store
+        .set_review(all_wrong, Some(Review::Wrong))
+        .await
+        .unwrap();
+    // Sound events are not species to check.
+    let mut siren = det("Siren", "Siren", 0.9, at(0, 2));
+    siren.kind = DetectionKind::SoundEvent;
+    add(siren, true).await;
+    // Equal confidence: the newer detection wins, as in the species summary.
+    add(det("T t", "Tie", 0.6, at(15, 0)), true).await;
+    let tie_pick = add(det("T t", "Tie", 0.6, at(15, 1)), true).await;
+
+    let queue = store.review_queue(10, new_since).await.unwrap();
+    let got: Vec<(&str, i64, CheckReason, u64)> = queue
+        .iter()
+        .map(|c| {
+            (
+                c.detection.common_name.as_str(),
+                c.detection.id,
+                c.reason,
+                c.species_total,
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("New", new_ids[5], CheckReason::New, 12),
+            ("Rare", rare_pick, CheckReason::Rare, 3),
+            ("Wrong once", wrong_next, CheckReason::Rare, 2),
+            ("Tie", tie_pick, CheckReason::Rare, 2),
+        ],
+        "most recently heard species first"
+    );
+    let rare = &queue[1];
+    assert_eq!(rare.species_first_seen, at(20, 0));
+    assert_eq!(rare.species_last_seen, at(3, 0));
+    assert!(rare.detection.clip_path.is_some());
+
+    // Confirming a species takes it out; a wrong verdict brings up its next recording.
+    store
+        .set_review(rare_pick, Some(Review::Correct))
+        .await
+        .unwrap();
+    store
+        .set_review(new_ids[5], Some(Review::Wrong))
+        .await
+        .unwrap();
+    let queue = store.review_queue(10, new_since).await.unwrap();
+    let names: Vec<&str> = queue
+        .iter()
+        .map(|c| c.detection.common_name.as_str())
+        .collect();
+    assert_eq!(names, ["New", "Wrong once", "Tie"]);
+    assert_eq!(queue[0].detection.id, new_ids[11], "newest of the 0.6 ties");
+
+    // A lower rare limit leaves only the new species.
+    let queue = store.review_queue(1, new_since).await.unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].reason, CheckReason::New);
 }

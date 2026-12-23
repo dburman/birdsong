@@ -16,7 +16,10 @@ mod types;
 pub use error::StoreError;
 pub use janitor::{safe_clip_path, Janitor, PurgeReport, ReconcileReport};
 pub use retention::plan_purge;
-pub use review::{suggest_threshold, Review, ReviewSummary, MIN_REVIEWS, TARGET_PRECISION};
+pub use review::{
+    suggest_threshold, CheckReason, Review, ReviewCandidate, ReviewSummary, MIN_REVIEWS,
+    NEW_SPECIES_DAYS, RARE_MAX_DETECTIONS, TARGET_PRECISION,
+};
 pub use sqlite::SqliteStore;
 pub use store::DetectionStore;
 pub use types::{

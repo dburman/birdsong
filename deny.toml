@@ -8,6 +8,12 @@ all-features = false
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+  # Unmaintained, no known vulnerability. Birdsong uses chrono and chrono-tz in 26 files; moving to
+  # jiff is a separate change (decision #37). Any new advisory against them still fails.
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; migration to jiff planned" },
+  { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained; migration to jiff planned" },
+]
 
 [licenses]
 version = 2

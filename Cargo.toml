@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 license = "MIT"
 rust-version = "1.94"  # sqlx 0.9
@@ -48,8 +48,10 @@ tower-http = { version = "0.7", features = ["cors", "compression-gzip", "trace",
 futures-util = "0.3"
 http-body-util = "0.1"
 
-# outbound HTTPS (BirdWeather): rustls with the ring provider, bundled Mozilla roots
-ureq = { version = "3.5", features = ["json"] }
+# outbound HTTPS (BirdWeather): rustls with the ring provider, bundled Mozilla roots. ureq's
+# default `rustls` feature selects aws-lc-rs (C, FFI) since 3.6, so the provider is set by hand.
+ureq = { version = "3.6", default-features = false, features = ["json", "gzip", "rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 
 # storage
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "sqlite-bundled", "migrate", "macros"] }

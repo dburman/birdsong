@@ -642,3 +642,53 @@ One entry per non-obvious decision. Newest at the bottom. Format: Decision / Why
   unchanged in ffmpeg 7.
 - **Rejected.** Moving the build stage to trixie too (glibc 2.41 would drop Pi OS bookworm for the
   release archives); staying on bookworm-slim until the next Pi OS release.
+
+## 37. 2026-12-23 — TLS stays on *ring*; dependency advisories are checked weekly
+
+- **Decision.** ureq is used without its default `rustls` feature, which since 3.6 selects
+  aws-lc-rs, and the BirdWeather client gives it rustls's *ring* provider explicitly. rustls marks
+  that provider deprecated (no post-quantum key exchange); the call is allowed with a comment.
+  `.github/workflows/advisories.yml` runs `cargo deny check advisories` every Monday as well as on
+  push. The unmaintained-crate notices for `chrono` and `chrono-tz` (RUSTSEC-2026-0543, -0555) are
+  ignored in `deny.toml` until a move to `jiff`; vulnerabilities in them still fail.
+- **Why.** Six advisories (SQLite, serde_json, url, cookie) were published after 0.2.0 and went
+  unnoticed because CI only ran on push; a lockfile update fixes all of them but would have pulled
+  in aws-lc-sys, a C library (decision #1, banned in `deny.toml`). Post-quantum key exchange
+  protects traffic recorded now against decryption decades later, which does not matter for
+  uploading bird detections.
+- **Rejected.** Accepting aws-lc-rs (FFI); `rustls-rustcrypto` (not yet recommended for
+  production); pinning ureq at 3.5 (it would stop receiving fixes); moving to `jiff` in the same
+  change (26 files).
+
+## 38. 2026-12-23 — The species summary reads indexes, not every detection
+
+- **Decision.** Migration 0004 adds three indexes, and the summary query computes counts from a
+  covering index and finds each species' best detection, and best detection with a clip, by an
+  index lookup instead of two window functions over all rows. The time and kind conditions in the
+  lookups use a unary `+` so the plan does not depend on planner statistics. A test compares the
+  query with a direct computation on randomised data.
+- **Why.** On the first station (94 298 detections) the dashboard's species table took 1.7 s on
+  the Pi and was recomputed after every new detection: 661 slow-query warnings in two weeks, and
+  growing with every detection. The new query returns identical rows in 0.11 s (0.04 s for 30
+  days). The indexes add about 11 MB and take under a second to build on a Pi 4.
+- **Rejected.** A totals table kept up by triggers (best-with-clip changes when clips are purged,
+  and every write path would have to maintain it); caching the result in the server (stale
+  counts, and the first request after each detection would still be slow).
+
+## 39. 2026-12-23 — The dashboard asks you to check rare and new species
+
+- **Decision.** A "Check these" card and `GET /reviews/queue` list one recording per animal species
+  with at most 10 detections ever, or first recorded in the last 7 days, until a detection of it is
+  reviewed as correct. Each is the species' most confident unreviewed detection that still has a
+  recording, so a wrong verdict brings up the next one. Species heard most recently come first;
+  the card shows 10 at a time with the size of the whole queue. The query reads only indexes.
+- **Why.** After two weeks the first station had 0 reviews among 13 000 detections, with the
+  review buttons spread over a table of the newest detections, mostly chickadees and nuthatches
+  whose few mistakes do not matter. The one-off species are where the mistakes are: its rare list
+  included a koala, a European roe deer and a European grasshopper. Ten minutes of listening to a
+  short list makes the species list trustworthy and feeds the per-species thresholds (decision
+  #33).
+- **Rejected.** Only the last 30 days (most of the obvious mistakes are older, and the
+  best-per-species-per-day clips are kept); queueing low-confidence detections of common species
+  (many, and one mistake among thousands changes nothing); hiding wrong species automatically (a
+  person should decide, and the reviews already suggest thresholds).

@@ -62,6 +62,7 @@ pub fn router(state: AppState) -> Router {
         .route("/detections/{id}/audio", get(detections::audio))
         .route("/detections/{id}/review", put(detections::review))
         .route("/reviews", get(detections::reviews))
+        .route("/reviews/queue", get(detections::review_queue))
         .route(
             "/detections/{id}/spectrogram.png",
             get(detections::spectrogram),

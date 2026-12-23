@@ -3,6 +3,7 @@ use axum::extract::{Path, Query, Request, State};
 use axum::response::Response;
 use axum::Json;
 use birdsong_store::{safe_clip_path, DetectionQuery, DetectionRecord, Order, Review};
+use chrono::{TimeDelta, Utc};
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -186,6 +187,47 @@ pub async fn reviews(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({
         "target_precision": (f64::from(birdsong_store::TARGET_PRECISION) * 100.0).round() / 100.0,
         "min_reviews": birdsong_store::MIN_REVIEWS,
+        "items": items,
+    })))
+}
+
+/// Items in a review queue page when the request gives no `limit`.
+const QUEUE_DEFAULT_LIMIT: u32 = 10;
+
+/// `GET /reviews/queue?limit=`: detections worth checking by ear (rare or newly recorded species
+/// nobody has confirmed yet), one per species, the most recently heard first. `total` counts the
+/// whole queue; `items` holds the first `limit` of it.
+pub async fn review_queue(
+    State(state): State<AppState>,
+    Query(q): Query<Params>,
+) -> ApiResult<Json<Value>> {
+    let limit = params::opt_limit(&q)?
+        .unwrap_or(QUEUE_DEFAULT_LIMIT)
+        .min(birdsong_store::MAX_LIMIT) as usize;
+    let new_since = Utc::now() - TimeDelta::days(birdsong_store::NEW_SPECIES_DAYS);
+    let queue = state
+        .store
+        .review_queue(birdsong_store::RARE_MAX_DETECTIONS, new_since)
+        .await?;
+    let total = queue.len();
+    let items: Vec<Value> = queue
+        .into_iter()
+        .take(limit)
+        .map(|c| {
+            let info_url = state
+                .species_links
+                .get(&c.detection.scientific_name)
+                .cloned();
+            let mut item =
+                serde_json::to_value(c).map_err(|e| ApiError::internal(e.to_string()))?;
+            item["info_url"] = info_url.map_or(Value::Null, Value::String);
+            Ok(item)
+        })
+        .collect::<ApiResult<_>>()?;
+    Ok(Json(json!({
+        "rare_max_detections": birdsong_store::RARE_MAX_DETECTIONS,
+        "new_within_days": birdsong_store::NEW_SPECIES_DAYS,
+        "total": total,
         "items": items,
     })))
 }

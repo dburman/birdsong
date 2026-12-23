@@ -13,9 +13,9 @@ use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use crate::retention::plan_purge;
 use crate::timefmt::{format_date, format_ts, parse_date, parse_ts};
 use crate::{
-    suggest_threshold, ClipInfo, ClipToPurge, DailySpecies, DailyStats, DetectionQuery,
-    DetectionRecord, DetectionStore, Order, Review, ReviewSummary, SpeciesSummary, StoreError,
-    StoreOptions, StoredClip,
+    suggest_threshold, CheckReason, ClipInfo, ClipToPurge, DailySpecies, DailyStats,
+    DetectionQuery, DetectionRecord, DetectionStore, Order, Review, ReviewCandidate, ReviewSummary,
+    SpeciesSummary, StoreError, StoreOptions, StoredClip,
 };
 
 const SELECT_DETECTIONS: &str =
@@ -34,18 +34,54 @@ const DAILY_STATS: &str =
      FROM detections WHERE local_date = ?1 AND (?2 IS NULL OR kind = ?2) \
      GROUP BY scientific_name, local_hour";
 
-const SPECIES_SUMMARY: &str = "WITH ranked AS ( \
-       SELECT id, scientific_name, common_name, kind, confidence, detected_at_utc, clip_path, \
-         ROW_NUMBER() OVER (PARTITION BY scientific_name ORDER BY confidence DESC, id DESC) AS rn, \
-         ROW_NUMBER() OVER (PARTITION BY scientific_name ORDER BY (clip_path IS NULL), confidence DESC, id DESC) AS rn_clip \
-       FROM detections WHERE detected_at_utc >= ?1 AND (?2 IS NULL OR kind = ?2)) \
-     SELECT scientific_name, \
-       MAX(CASE WHEN rn = 1 THEN common_name END) AS common_name, MAX(kind) AS kind, \
-       COUNT(*) AS n, MIN(detected_at_utc) AS first_seen, MAX(detected_at_utc) AS last_seen, \
-       MAX(confidence) AS max_confidence, \
-       MAX(CASE WHEN rn = 1 THEN id END) AS best_id, \
-       MAX(CASE WHEN rn_clip = 1 AND clip_path IS NOT NULL THEN id END) AS best_clip_id \
-     FROM ranked GROUP BY scientific_name ORDER BY n DESC, scientific_name";
+/// One row per species. The aggregates come from one pass over a covering index; the best and the
+/// best-with-clip detection of each species are single index lookups (migration 0004). The unary
+/// `+` keeps the time and kind conditions from choosing a worse index when the database has no
+/// planner statistics.
+const SPECIES_SUMMARY: &str = "WITH agg AS ( \
+       SELECT scientific_name, MAX(kind) AS kind, COUNT(*) AS n, MIN(detected_at_utc) AS first_seen, \
+         MAX(detected_at_utc) AS last_seen, MAX(confidence) AS max_confidence \
+       FROM detections WHERE detected_at_utc >= ?1 AND (?2 IS NULL OR kind = ?2) \
+       GROUP BY scientific_name), \
+     best AS MATERIALIZED ( \
+       SELECT agg.*, \
+         (SELECT d.id FROM detections d WHERE d.scientific_name = agg.scientific_name \
+            AND +d.detected_at_utc >= ?1 AND (?2 IS NULL OR +d.kind = ?2) \
+            ORDER BY d.confidence DESC, d.id DESC LIMIT 1) AS best_id, \
+         (SELECT d.id FROM detections d WHERE d.scientific_name = agg.scientific_name \
+            AND d.clip_path IS NOT NULL AND +d.detected_at_utc >= ?1 AND (?2 IS NULL OR +d.kind = ?2) \
+            ORDER BY d.confidence DESC, d.id DESC LIMIT 1) AS best_clip_id \
+       FROM agg) \
+     SELECT best.scientific_name, c.common_name, best.kind, n, first_seen, last_seen, max_confidence, \
+       best_id, best_clip_id \
+     FROM best JOIN detections c ON c.id = best.best_id \
+     ORDER BY n DESC, best.scientific_name";
+
+/// See [`DetectionStore::review_queue`]. Every step reads an index, with or without planner
+/// statistics: the per-species counts scan the covering index of migration 0004 (the unary `+`
+/// keeps the planner off the kind-and-time index, which would visit every row); confirmed species
+/// come from the partial review index (0003); each pick walks the best-with-clip index (0004) and
+/// stops at the first unreviewed animal detection.
+const REVIEW_QUEUE: &str = "WITH sp AS ( \
+       SELECT scientific_name, COUNT(*) AS total, MIN(detected_at_utc) AS first_seen, \
+         MAX(detected_at_utc) AS last_seen \
+       FROM detections WHERE +kind = ?3 GROUP BY scientific_name), \
+     confirmed AS ( \
+       SELECT scientific_name FROM detections WHERE review IS NOT NULL AND review = 'correct'), \
+     cand AS MATERIALIZED ( \
+       SELECT sp.*, \
+         (SELECT d.id FROM detections d WHERE d.scientific_name = sp.scientific_name \
+            AND d.clip_path IS NOT NULL AND d.review IS NULL AND +d.kind = ?3 \
+            ORDER BY d.confidence DESC, d.id DESC LIMIT 1) AS pick \
+       FROM sp \
+       WHERE (sp.total <= ?1 OR sp.first_seen >= ?2) AND sp.scientific_name NOT IN confirmed) \
+     SELECT d.id, d.detected_at_utc, d.local_date, d.local_hour, d.week, d.scientific_name, \
+       d.common_name, d.confidence, d.source_id, d.model_id, d.kind, d.review, d.clip_path, \
+       d.clip_bytes, d.spectrogram_path, \
+       cand.total AS species_total, cand.first_seen AS species_first_seen, \
+       cand.last_seen AS species_last_seen \
+     FROM cand JOIN detections d ON d.id = cand.pick \
+     ORDER BY cand.last_seen DESC, d.id DESC";
 
 const EXEMPT_CLIPS: &str = "SELECT DISTINCT clip_path FROM ( \
        SELECT clip_path, ROW_NUMBER() OVER (PARTITION BY local_date, scientific_name ORDER BY confidence DESC, id DESC) AS rn \
@@ -283,6 +319,41 @@ impl DetectionStore for SqliteStore {
             .execute(&self.writer)
             .await?;
         Ok(r.rows_affected() > 0)
+    }
+
+    async fn review_queue(
+        &self,
+        rare_max: u64,
+        new_since: DateTime<Utc>,
+    ) -> Result<Vec<ReviewCandidate>, StoreError> {
+        let rows = sqlx::query(REVIEW_QUEUE)
+            .bind(i64::try_from(rare_max).unwrap_or(i64::MAX))
+            .bind(format_ts(new_since))
+            .bind(DetectionKind::Animal.as_str())
+            .fetch_all(&self.reader)
+            .await?;
+        rows.iter()
+            .map(|r| {
+                let first_seen = parse_ts(
+                    "species_first_seen",
+                    &r.try_get::<String, _>("species_first_seen")?,
+                )?;
+                Ok(ReviewCandidate {
+                    reason: if first_seen >= new_since {
+                        CheckReason::New
+                    } else {
+                        CheckReason::Rare
+                    },
+                    species_total: r.try_get::<i64, _>("species_total")?.max(0) as u64,
+                    species_first_seen: first_seen,
+                    species_last_seen: parse_ts(
+                        "species_last_seen",
+                        &r.try_get::<String, _>("species_last_seen")?,
+                    )?,
+                    detection: record_from_row(r)?,
+                })
+            })
+            .collect()
     }
 
     async fn review_summary(&self) -> Result<Vec<ReviewSummary>, StoreError> {

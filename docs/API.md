@@ -89,7 +89,7 @@ curl -s "$PI/api/v1/health"
 ```json
 {
   "status": "ok",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "uptime_s": 3600,
   "station": "Backyard",
   "model_id": "birdnet-v2.4",
@@ -265,6 +265,34 @@ not yet enough.
 }
 ```
 
+### `GET /api/v1/reviews/queue`
+
+Detections worth checking by ear, as in the dashboard's "Check these" list: one per animal species
+that has at most `rare_max_detections` (10) detections ever, or was first recorded within
+`new_within_days` (7), and has no detection reviewed as correct. Each is the species' most confident
+unreviewed detection that still has a recording; species heard most recently come first. Marking
+it correct takes the species out of the queue; marking it wrong brings up the species' next
+recording, if there is one. `reason` is `new` or `rare`. `total` counts the whole queue, `items`
+holds the first `limit` of it (default 10).
+
+```bash
+curl -s "$PI/api/v1/reviews/queue?limit=3"
+```
+
+```json
+{
+  "rare_max_detections": 10,
+  "new_within_days": 7,
+  "total": 27,
+  "items": [
+    { "reason": "rare", "species_total": 8, "species_first_seen": "2026-09-19T05:12:40.000000Z",
+      "species_last_seen": "2026-12-21T09:31:05.000000Z",
+      "info_url": "https://www.allaboutbirds.org/guide/Boreal_Owl/overview",
+      "detection": { "id": 46682, "common_name": "Boreal Owl", "confidence": 0.82, "...": "..." } }
+  ]
+}
+```
+
 ### `GET /api/v1/species`
 
 One entry per species, most detections first. Optional `since` (RFC 3339); all time without it.
@@ -376,7 +404,7 @@ birdsong_inference_seconds 0.312
 birdsong_seconds_since_last_chunk 1.4
 birdsong_clip_bytes 25318044
 birdsong_species_detections{scientific_name="Poecile atricapillus",common_name="Black-capped Chickadee",kind="animal"} 42
-birdsong_build_info{version="0.2.0",model="birdnet-v2.4",station="Backyard"} 1
+birdsong_build_info{version="0.2.1",model="birdnet-v2.4",station="Backyard"} 1
 ```
 
 `birdsong_species_detections` has a `kind` label (`animal` or `sound_event`).

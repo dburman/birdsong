@@ -40,6 +40,23 @@
       <div id="daily-chart" class="chart"></div>
     </section>
 
+    <section class="card wide" aria-labelledby="checks-title">
+      <div class="card-head">
+        <h2 id="checks-title">Check these</h2>
+        <span id="checks-count" class="muted"></span>
+      </div>
+      <p class="muted">Rare and newly recorded species are the likeliest mistakes. Listen, then mark each one: ✓ confirms the species and takes it off this list, ✗ brings up its next recording.</p>
+      <div class="table-wrap">
+        <table id="checks">
+          <thead>
+            <tr><th scope="col">Species</th><th scope="col">Heard</th><th scope="col">Confidence</th><th scope="col">Recording</th><th scope="col">Right?</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p id="checks-empty" class="empty" hidden>Nothing to check. Rare and newly recorded species appear here until you confirm them.</p>
+    </section>
+
     <section class="card wide" aria-labelledby="detections-title">
       <div class="card-head">
         <h2 id="detections-title">Recent detections</h2>

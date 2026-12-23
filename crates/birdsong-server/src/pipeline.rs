@@ -796,6 +796,13 @@ mod tests {
         async fn review_summary(&self) -> Result<Vec<birdsong_store::ReviewSummary>, StoreError> {
             Ok(Vec::new())
         }
+        async fn review_queue(
+            &self,
+            _: u64,
+            _: DateTime<Utc>,
+        ) -> Result<Vec<birdsong_store::ReviewCandidate>, StoreError> {
+            Ok(Vec::new())
+        }
     }
 
     fn detection() -> Detection {

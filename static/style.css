@@ -112,6 +112,8 @@ th { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color
 tbody tr:last-child td { border-bottom: 0; }
 td .sci { display: block; font-style: italic; color: var(--muted); font-size: 0.85rem; }
 td .when { display: block; color: var(--muted); font-size: 0.8rem; }
+td .reason { display: block; font-size: 0.8rem; color: var(--muted); }
+td .reason-new { color: var(--warn); }
 tr.new { animation: flash 2.5s ease-out; }
 @keyframes flash { from { background: color-mix(in srgb, var(--accent) 22%, transparent); } to { background: transparent; } }
 

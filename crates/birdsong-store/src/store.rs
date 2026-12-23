@@ -2,8 +2,8 @@ use birdsong_core::{Detection, DetectionKind};
 use chrono::{DateTime, NaiveDate, Utc};
 
 use crate::{
-    ClipInfo, DailyStats, DetectionQuery, DetectionRecord, Review, ReviewSummary, SpeciesSummary,
-    StoreError,
+    ClipInfo, DailyStats, DetectionQuery, DetectionRecord, Review, ReviewCandidate, ReviewSummary,
+    SpeciesSummary, StoreError,
 };
 
 /// Storage used by the pipeline and the HTTP API.
@@ -54,4 +54,14 @@ pub trait DetectionStore: Send + Sync {
 
     /// Reviews per species, most reviewed first.
     async fn review_summary(&self) -> Result<Vec<ReviewSummary>, StoreError>;
+
+    /// Animal detections worth checking by ear, one per species, the most recently heard species
+    /// first: species with at most `rare_max` detections, or first recorded at or after
+    /// `new_since`, that have no detection reviewed as correct. Each is the species' most
+    /// confident unreviewed detection that still has a recording.
+    async fn review_queue(
+        &self,
+        rare_max: u64,
+        new_since: DateTime<Utc>,
+    ) -> Result<Vec<ReviewCandidate>, StoreError>;
 }

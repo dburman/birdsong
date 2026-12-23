@@ -309,13 +309,68 @@ function reviewButtons(d, onChange) {
 }
 
 function reviewed(d) {
-  addDetection(d, false);
+  // Only refresh a row that is already listed: a reviewed check may be weeks old.
+  if (state.rows.has(d.id)) addDetection(d, false);
   if ($("#viewer").open && Number($("#viewer").dataset.id) === d.id) showViewerReview(d);
   loadSpecies();
+  loadChecks();
 }
 
 function showViewerReview(d) {
   $("#viewer-review").replaceChildren(el("span", { class: "muted" }, "Was this right? "), reviewButtons(d, reviewed));
+}
+
+// ---------- check these (review queue) ----------
+
+function checkRow(c) {
+  const d = c.detection;
+  const label = `${d.common_name} from ${fmt.dateTime(d.detected_at)}`;
+  const why = c.reason === "new"
+    ? `New: first recorded ${fmt.dateTime(c.species_first_seen)}`
+    : `Only ${fmt.number(c.species_total)} detection${c.species_total === 1 ? "" : "s"} ever`;
+  const species = nameCell(d.common_name, d.scientific_name, c.info_url);
+  species.append(el("span", { class: `reason reason-${c.reason}` }, why));
+  const recording = el("div", { class: "rec" }, playButton(d.id, true, label));
+  if (d.spectrogram_path) {
+    recording.append(el("img", {
+      class: "thumb",
+      src: `${API}/detections/${d.id}/spectrogram.png`,
+      alt: `Spectrogram of ${label}`,
+      loading: "lazy",
+      width: 160,
+      height: 60,
+      onclick: () => openViewer(d),
+    }));
+  }
+  return el(
+    "tr",
+    { "data-id": d.id },
+    species,
+    el("td", {}, fmt.dateTime(d.detected_at), el("span", { class: "when", "data-iso": d.detected_at }, fmt.relative(d.detected_at))),
+    el("td", {}, confidenceMeter(d.confidence)),
+    el("td", {}, recording),
+    el("td", {}, reviewButtons(d, reviewed)),
+  );
+}
+
+async function loadChecks() {
+  const empty = $("#checks-empty");
+  try {
+    const queue = await api("reviews/queue?limit=10");
+    $("#checks tbody").replaceChildren(...queue.items.map(checkRow));
+    $("#checks").hidden = queue.items.length === 0;
+    empty.hidden = queue.items.length > 0;
+    empty.classList.remove("error");
+    empty.textContent = "Nothing to check. Rare and newly recorded species appear here until you confirm them.";
+    $("#checks-count").textContent = queue.total > queue.items.length
+      ? `${queue.items.length} of ${fmt.number(queue.total)}`
+      : queue.total ? `${queue.total} to check` : "";
+    syncPlayButtons();
+  } catch (e) {
+    empty.hidden = false;
+    empty.textContent = `Could not load the species to check: ${e.message}`;
+    empty.classList.add("error");
+  }
 }
 
 // ---------- recent detections ----------
@@ -343,16 +398,16 @@ function detectionRow(d) {
     { "data-id": d.id },
     el("td", {}, fmt.time(d.detected_at), el("span", { class: "when", "data-iso": d.detected_at }, fmt.relative(d.detected_at))),
     nameCell(d.common_name, d.scientific_name),
-    el(
-      "td",
-      {},
-      el("span", { class: "meter", title: `confidence ${d.confidence.toFixed(3)}` },
-        el("span", { class: "track" }, el("span", { class: "fill", style: `width:${Math.round(d.confidence * 100)}%` })),
-        fmt.percent(d.confidence)),
-    ),
+    el("td", {}, confidenceMeter(d.confidence)),
     el("td", {}, recording),
     el("td", {}, reviewButtons(d, reviewed)),
   );
+}
+
+function confidenceMeter(confidence) {
+  return el("span", { class: "meter", title: `confidence ${confidence.toFixed(3)}` },
+    el("span", { class: "track" }, el("span", { class: "fill", style: `width:${Math.round(confidence * 100)}%` })),
+    fmt.percent(confidence));
 }
 
 function isRecent(d) {
@@ -440,6 +495,7 @@ function scheduleRefresh() {
     if (state.date === todayInStation()) loadDaily();
     loadSpecies();
     loadSoundEvents();
+    loadChecks();
   }, 3000);
 }
 
@@ -547,7 +603,7 @@ async function init() {
   });
   $("#viewer").addEventListener("close", () => $("#viewer-audio").pause());
 
-  await Promise.all([loadHealth(), loadLatest(), loadDaily(), loadDetections(), loadSpecies(), loadSoundEvents()]);
+  await Promise.all([loadHealth(), loadLatest(), loadDaily(), loadDetections(), loadSpecies(), loadSoundEvents(), loadChecks()]);
   connectStream();
 
   setInterval(loadHealth, 15000);

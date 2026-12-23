@@ -603,6 +603,46 @@ async fn reviews_are_recorded_and_summarised() {
     assert_eq!(put(1, "not json").await.0, StatusCode::BAD_REQUEST);
 }
 
+/// Every seeded species is new (first recorded minutes ago), but only detection 10, a Northern
+/// Cardinal, has a recording to listen to.
+#[tokio::test]
+async fn review_queue_lists_new_species_until_confirmed() {
+    let env = env().await;
+    let (status, queue) = json(&env.router, "/api/v1/reviews/queue").await;
+    assert_eq!(status, StatusCode::OK, "{queue}");
+    assert_eq!(queue["total"], 1);
+    assert_eq!(queue["rare_max_detections"], 10);
+    assert_eq!(queue["new_within_days"], 7);
+    let item = &queue["items"][0];
+    assert_eq!(item["reason"], "new");
+    assert_eq!(item["species_total"], 17);
+    assert_eq!(item["detection"]["id"], 10);
+    assert_eq!(item["detection"]["common_name"], "Northern Cardinal");
+    assert!(item["info_url"]
+        .as_str()
+        .unwrap()
+        .contains("allaboutbirds.org"));
+
+    let (_, page) = json(&env.router, "/api/v1/reviews/queue?limit=0").await;
+    assert_eq!(page["total"], 1, "total counts the whole queue");
+    assert_eq!(page["items"].as_array().unwrap().len(), 0);
+    assert_error(
+        &env.router,
+        "/api/v1/reviews/queue?limit=lots",
+        StatusCode::BAD_REQUEST,
+        "limit",
+    )
+    .await;
+
+    env.state
+        .store
+        .set_review(10, Some(birdsong_store::Review::Correct))
+        .await
+        .unwrap();
+    let (_, queue) = json(&env.router, "/api/v1/reviews/queue").await;
+    assert_eq!(queue["total"], 0, "a confirmed species leaves the queue");
+}
+
 #[tokio::test]
 async fn species_and_stats() {
     let env = env().await;

@@ -1,6 +1,9 @@
 //! Reviewed detections: what a person said about them, and the threshold that follows.
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+
+use crate::DetectionRecord;
 
 /// A person's verdict on a detection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +50,34 @@ pub struct ReviewSummary {
     /// a value for `detection.species_min_confidence`. `None` when every review was correct, or
     /// there are not yet enough reviews to say.
     pub suggested_min_confidence: Option<f64>,
+}
+
+/// Species with at most this many detections ever are worth checking by ear.
+pub const RARE_MAX_DETECTIONS: u64 = 10;
+/// Species first recorded within this many days are worth checking by ear, however common.
+pub const NEW_SPECIES_DAYS: i64 = 7;
+
+/// Why a detection is in the review queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckReason {
+    /// The species was first recorded within [`NEW_SPECIES_DAYS`].
+    New,
+    /// The species has at most [`RARE_MAX_DETECTIONS`] detections ever.
+    Rare,
+}
+
+/// A detection worth listening to: the best unreviewed recording of a rare or new species that
+/// nobody has yet confirmed. Marking it correct takes the species out of the queue; marking it
+/// wrong brings up the species' next recording, if there is one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReviewCandidate {
+    pub reason: CheckReason,
+    /// Detections of the species ever.
+    pub species_total: u64,
+    pub species_first_seen: DateTime<Utc>,
+    pub species_last_seen: DateTime<Utc>,
+    pub detection: DetectionRecord,
 }
 
 /// See [`ReviewSummary::suggested_min_confidence`]. `reviews` are (confidence, correct).

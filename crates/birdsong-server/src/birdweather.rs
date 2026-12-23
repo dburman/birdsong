@@ -160,6 +160,14 @@ fn sleep_unless_cancelled(duration: Duration, cancel: &CancellationToken) -> boo
     !cancel.is_cancelled()
 }
 
+/// rustls with *ring*, not aws-lc-rs (C, FFI; decision #1). rustls deprecates *ring* because it
+/// has no post-quantum key exchange, which protects against traffic recorded now and decrypted
+/// decades later: not a concern for uploading bird detections (decision #37).
+#[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// Blocking HTTP client for the two BirdWeather endpoints.
 pub struct BirdWeatherClient {
     agent: ureq::Agent,
@@ -176,6 +184,11 @@ impl BirdWeatherClient {
             .timeout_global(Some(REQUEST_TIMEOUT))
             .http_status_as_error(false)
             .user_agent(concat!("birdsong/", env!("CARGO_PKG_VERSION")))
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .unversioned_rustls_crypto_provider(Arc::new(ring_provider()))
+                    .build(),
+            )
             .build()
             .into();
         Self {
